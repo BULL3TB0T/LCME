@@ -52,3 +52,19 @@ NSUInteger MEValueTypeFixedSize(MEValueType type) {
     }
     return 0;
 }
+
+NSString *MEChangeConditionName(MEChangeCondition condition) {
+    switch (condition) {
+        case MEChangeConditionIncreased: return @"増加した";
+        case MEChangeConditionDecreased: return @"減少した";
+        case MEChangeConditionChanged: return @"変化した";
+        case MEChangeConditionUnchanged: return @"変化していない";
+        case MEChangeConditionIncreasedBy: return @"指定量ずつ増加した";
+        case MEChangeConditionDecreasedBy: return @"指定量ずつ減少した";
+    }
+    return @"?";
+}
+
+BOOL MEChangeConditionNeedsDelta(MEChangeCondition condition) {
+    return condition == MEChangeConditionIncreasedBy || condition == MEChangeConditionDecreasedBy;
+}

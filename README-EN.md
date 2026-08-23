@@ -40,10 +40,15 @@ To build it yourself instead:
 
 1. Tap the toggle button to open the panel
 2. Pick a scan type via the "型" (type) button (Int32, Float, String, etc.)
-3. Enter a value and tap "検索(新規)" (New Search) to get a candidate address list
-   - Turn on "範囲検索" (Range search) to switch to min/max fields and find candidates
-     within that range (useful for HP, currency, etc. that keep changing)
-4. Change the value in-game, enter the new value, and tap "絞込" (Narrow) to shrink the candidate list
+3. Pick a search mode (String only supports 完全一致 — "範囲" and "不明値" are disabled for it)
+   - **完全一致 (Exact)**: enter a value and tap "検索(新規)" (New Search) to get a candidate address list
+   - **範囲 (Range)**: switches to min/max fields and finds candidates within that range
+     (useful for HP, currency, etc. that keep changing)
+   - **不明値 (Unknown value)**: for values you don't know yet. Tap "スキャン開始" (Start scan)
+     to capture every current candidate as-is, then repeatedly pick a condition via the
+     "条件" (Condition) button — increased / decreased / changed / unchanged / increased by
+     an amount / decreased by an amount — and tap "絞込" to narrow down
+4. Change the value in-game (or pick the matching condition in Unknown-value mode), then tap "絞込" (Narrow) to shrink the candidate list
 5. Edit a value inline in a row and press Enter/Return to write it immediately
 6. Tap "固定" (Freeze) on a row to add/remove that address from the freeze set
 7. Use the "フリーズ実行中/停止中" button at the bottom to start/stop the write loop for all frozen entries

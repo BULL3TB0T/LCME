@@ -47,6 +47,32 @@ Comparison rules differ by type:
 Narrowing re-reads only the addresses already in the candidate list rather than rescanning
 memory, so it stays fast even with many candidates.
 
+### Unknown value search
+
+With no target value given, every candidate in the scanned region is captured as-is
+(`captureAllValuesOfType:fullScan:`), and the value read at capture time is stored as
+`MEMatch.snapshotValue` (`double`). Because this matches every slot regardless of value,
+the candidate count can explode (a heap of tens of MB can yield millions of slots), so it's
+capped at `MEMaxUnknownScanCandidates` (200,000) as a safety valve.
+
+Narrowing is handled by `narrowMatchesByChange:condition:deltaString:`, which re-reads each
+candidate's address and compares the current value against `snapshotValue` (the previous
+value) per condition:
+
+| Condition | Check |
+|---|---|
+| Increased | `current > previous + tolerance` |
+| Decreased | `current < previous - tolerance` |
+| Changed | `\|current - previous\| > tolerance` |
+| Unchanged | `\|current - previous\| <= tolerance` |
+| Increased by an amount | `\|(current - previous) - delta\| <= tolerance` |
+| Decreased by an amount | `\|(previous - current) - delta\| <= tolerance` |
+
+Candidates that satisfy the condition have their `snapshotValue` updated to the current
+value before being returned, so repeated narrowing rounds reproduce GameGuardian's
+"unknown value → increased/decreased" workflow. String is out of scope for this whole
+feature (returns an empty array).
+
 ## How freeze works
 
 `FreezeManager` runs a repeating `dispatch_source` timer (100ms interval) that rewrites

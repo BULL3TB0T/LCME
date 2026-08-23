@@ -1,6 +1,8 @@
 #import "MemScanner.h"
 #import "MEMachVM.h"
 
+const NSUInteger MEMaxUnknownScanCandidates = 200000;
+
 #pragma mark - MEMatch
 
 @implementation MEMatch
@@ -138,6 +140,15 @@ static double MEDoubleFromBytes(const void *bytes, MEValueType type) {
         case MEValueTypeString: return 0;
     }
     return 0;
+}
+
+/// 不明値検索の変化判定(増加/減少/変化/不変)に用いる許容誤差。整数は完全一致でよいため0。
+static double METoleranceForType(MEValueType type) {
+    switch (type) {
+        case MEValueTypeFloat: return MEFloatTolerance;
+        case MEValueTypeDouble: return MEDoubleTolerance;
+        default: return 0;
+    }
 }
 
 #pragma mark - メモリ領域列挙
@@ -362,6 +373,97 @@ static NSArray<NSValue *> *MEEnumerateRegions(task_t task, BOOL fullScan) {
         if (kr == KERN_SUCCESS && dataCount >= slotSize) {
             double v = MEDoubleFromBytes((const void *)dataPtr, match.type);
             if (v >= minValue && v <= maxValue) {
+                [results addObject:match];
+            }
+        }
+        if (dataPtr) {
+            vm_deallocate(mach_task_self(), dataPtr, dataCount);
+        }
+    }
+
+    return results;
+}
+
+- (NSArray<MEMatch *> *)captureAllValuesOfType:(MEValueType)type fullScan:(BOOL)fullScan {
+    if (type == MEValueTypeString) return @[]; // Stringは対象外
+
+    NSUInteger slotSize = MEValueTypeFixedSize(type);
+    if (slotSize == 0) return @[];
+
+    task_t task = mach_task_self();
+    NSArray<NSValue *> *regions = MEEnumerateRegions(task, fullScan);
+    NSMutableArray<MEMatch *> *results = [NSMutableArray array];
+
+    const mach_vm_size_t kChunkSize = 4 * 1024 * 1024; // 4MB単位で読み込む
+
+    for (NSValue *regionValue in regions) {
+        if (results.count >= MEMaxUnknownScanCandidates) break;
+        MERegion region;
+        [regionValue getValue:&region];
+
+        mach_vm_size_t offset = 0;
+        while (offset < region.size) {
+            if (results.count >= MEMaxUnknownScanCandidates) break;
+            mach_vm_size_t remaining = region.size - offset;
+            mach_vm_size_t wantSize = MIN(kChunkSize, remaining);
+            mach_vm_size_t overlap = slotSize - 1;
+            mach_vm_size_t readSize = MIN(wantSize + overlap, remaining);
+
+            vm_offset_t dataPtr = 0;
+            mach_msg_type_number_t dataCount = 0;
+            kern_return_t kr = mach_vm_read(task, region.address + offset, readSize, &dataPtr, &dataCount);
+            if (kr == KERN_SUCCESS) {
+                const uint8_t *buf = (const uint8_t *)dataPtr;
+                mach_vm_size_t scanLimit = MIN((mach_vm_size_t)wantSize, dataCount);
+
+                for (mach_vm_size_t i = 0; i + slotSize <= dataCount && i < scanLimit; i += slotSize) {
+                    if (results.count >= MEMaxUnknownScanCandidates) break;
+                    mach_vm_address_t addr = region.address + offset + i;
+                    MEMatch *match = [[MEMatch alloc] initWithAddress:addr type:type];
+                    match.snapshotValue = MEDoubleFromBytes(buf + i, type);
+                    [results addObject:match];
+                }
+
+                vm_deallocate(mach_task_self(), dataPtr, dataCount);
+            }
+
+            offset += wantSize;
+        }
+    }
+
+    return results;
+}
+
+- (NSArray<MEMatch *> *)narrowMatchesByChange:(NSArray<MEMatch *> *)previousMatches
+                                     condition:(MEChangeCondition)condition
+                                   deltaString:(nullable NSString *)deltaString {
+    double delta = MEChangeConditionNeedsDelta(condition) ? strtod(deltaString.UTF8String ?: "", NULL) : 0;
+
+    task_t task = mach_task_self();
+    NSMutableArray<MEMatch *> *results = [NSMutableArray array];
+
+    for (MEMatch *match in previousMatches) {
+        if (match.type == MEValueTypeString) continue;
+        NSUInteger slotSize = MEValueTypeFixedSize(match.type);
+
+        vm_offset_t dataPtr = 0;
+        mach_msg_type_number_t dataCount = 0;
+        kern_return_t kr = mach_vm_read(task, match.address, slotSize, &dataPtr, &dataCount);
+        if (kr == KERN_SUCCESS && dataCount >= slotSize) {
+            double now = MEDoubleFromBytes((const void *)dataPtr, match.type);
+            double old = match.snapshotValue;
+            double tolerance = METoleranceForType(match.type);
+            BOOL keep = NO;
+            switch (condition) {
+                case MEChangeConditionIncreased: keep = now > old + tolerance; break;
+                case MEChangeConditionDecreased: keep = now < old - tolerance; break;
+                case MEChangeConditionChanged: keep = fabs(now - old) > tolerance; break;
+                case MEChangeConditionUnchanged: keep = fabs(now - old) <= tolerance; break;
+                case MEChangeConditionIncreasedBy: keep = fabs((now - old) - delta) <= tolerance; break;
+                case MEChangeConditionDecreasedBy: keep = fabs((old - now) - delta) <= tolerance; break;
+            }
+            if (keep) {
+                match.snapshotValue = now; // 次回の絞込はこの値が基準になる
                 [results addObject:match];
             }
         }

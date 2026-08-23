@@ -6,6 +6,12 @@
 
 static NSString *const kCellReuseID = @"MEResultCell";
 
+typedef NS_ENUM(NSInteger, MESearchMode) {
+    MESearchModeExact = 0,   // 完全一致
+    MESearchModeRange,       // 範囲検索(min〜max)
+    MESearchModeUnknown,     // 不明値検索(増加/減少/変化/不変/増減量指定)
+};
+
 @interface MEOverlayViewController () <UITableViewDataSource, UITableViewDelegate, MEResultCellDelegate, UITextFieldDelegate>
 
 @property (nonatomic, strong) UIButton *toggleButton;
@@ -16,10 +22,10 @@ static NSString *const kCellReuseID = @"MEResultCell";
 @property (nonatomic, strong) UIButton *typeButton;
 @property (nonatomic, strong) UISwitch *fullScanSwitch;
 @property (nonatomic, strong) UILabel *fullScanLabel;
-@property (nonatomic, strong) UISwitch *rangeSwitch;
-@property (nonatomic, strong) UILabel *rangeLabel;
+@property (nonatomic, strong) UISegmentedControl *modeControl;
 @property (nonatomic, strong) UITextField *valueField;
 @property (nonatomic, strong) UITextField *maxValueField;
+@property (nonatomic, strong) UIButton *conditionButton;
 @property (nonatomic, strong) UIButton *searchButton;
 @property (nonatomic, strong) UIButton *narrowButton;
 @property (nonatomic, strong) UITextField *addressField;
@@ -30,6 +36,7 @@ static NSString *const kCellReuseID = @"MEResultCell";
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 
 @property (nonatomic, assign) MEValueType currentType;
+@property (nonatomic, assign) MEChangeCondition currentChangeCondition;
 @property (nonatomic, strong) NSArray<MEMatch *> *matches;
 @property (nonatomic, assign) BOOL panelExpanded;
 @property (nonatomic, assign) BOOL isBusy;
@@ -223,24 +230,23 @@ static NSString *const kCellReuseID = @"MEResultCell";
 
     y += 34;
 
-    // 範囲検索トグル(値が常に変動する対象向け。min <= 値 <= max で候補を探す)
-    UISwitch *rangeSwitch = [[UISwitch alloc] init];
-    rangeSwitch.frame = CGRectMake(width - pad - 51, y, 51, 30);
-    rangeSwitch.onTintColor = [UIColor systemGreenColor];
-    [rangeSwitch addTarget:self action:@selector(rangeSwitchChanged) forControlEvents:UIControlEventValueChanged];
-    [panel addSubview:rangeSwitch];
-    self.rangeSwitch = rangeSwitch;
+    // 検索モード切り替え(完全一致/範囲/不明値)。範囲・不明値はString非対応。
+    UISegmentedControl *modeControl = [[UISegmentedControl alloc] initWithItems:@[@"完全一致", @"範囲", @"不明値"]];
+    modeControl.frame = CGRectMake(pad, y, width - pad * 2, 30);
+    modeControl.selectedSegmentIndex = MESearchModeExact;
+    [modeControl addTarget:self action:@selector(modeControlChanged) forControlEvents:UIControlEventValueChanged];
+    if (@available(iOS 13.0, *)) {
+        modeControl.selectedSegmentTintColor = [UIColor colorWithRed:0.2 green:0.5 blue:0.9 alpha:0.9];
+    }
+    [panel addSubview:modeControl];
+    self.modeControl = modeControl;
 
-    UILabel *rangeLabel = [[UILabel alloc] initWithFrame:CGRectMake(pad, y + 6, width - pad * 2 - 51 - 8, 18)];
-    rangeLabel.text = @"範囲検索(String非対応)";
-    rangeLabel.font = [UIFont systemFontOfSize:11];
-    rangeLabel.textColor = [UIColor lightGrayColor];
-    [panel addSubview:rangeLabel];
-    self.rangeLabel = rangeLabel;
+    y += 38;
 
-    y += 40;
-
-    // 値入力欄(範囲検索ONの場合は左半分=最小値・右半分=最大値の2欄になる)
+    // 値入力欄。モードによって役割が変わる:
+    //   完全一致: 検索する値
+    //   範囲: 左半分=最小値・右半分=最大値
+    //   不明値: 増減量指定の条件を選んだ時だけ使う増減量入力欄(右半分は条件選択ボタン)
     UITextField *valueField = [[UITextField alloc] initWithFrame:CGRectMake(pad, y, width - pad * 2, 34)];
     valueField.placeholder = @"検索する値";
     valueField.backgroundColor = [UIColor colorWithWhite:1 alpha:0.1];
@@ -263,6 +269,17 @@ static NSString *const kCellReuseID = @"MEResultCell";
     maxValueField.hidden = YES;
     [panel addSubview:maxValueField];
     self.maxValueField = maxValueField;
+
+    UIButton *conditionButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    conditionButton.frame = maxValueField.frame;
+    [self styleSecondaryButton:conditionButton];
+    conditionButton.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    conditionButton.titleLabel.adjustsFontSizeToFitWidth = YES;
+    [conditionButton addTarget:self action:@selector(conditionButtonTapped) forControlEvents:UIControlEventTouchUpInside];
+    conditionButton.hidden = YES;
+    [panel addSubview:conditionButton];
+    self.conditionButton = conditionButton;
+    [self updateConditionButtonTitle];
 
     y += 42;
 
@@ -395,10 +412,10 @@ static NSString *const kCellReuseID = @"MEResultCell";
         [sheet addAction:[UIAlertAction actionWithTitle:MEValueTypeName(type) style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
             self.currentType = type;
             [self updateTypeButtonTitle];
-            if (type == MEValueTypeString && self.rangeSwitch.isOn) {
-                self.rangeSwitch.on = NO;
-                [self updateValueFieldLayout];
-                self.statusLabel.text = @"String型は範囲検索に対応していません";
+            if (type == MEValueTypeString && self.modeControl.selectedSegmentIndex != MESearchModeExact) {
+                self.modeControl.selectedSegmentIndex = MESearchModeExact;
+                [self updateModeLayout];
+                self.statusLabel.text = @"String型は範囲検索・不明値検索に対応していません";
             }
         }]];
     }
@@ -406,36 +423,75 @@ static NSString *const kCellReuseID = @"MEResultCell";
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
-#pragma mark - 範囲検索トグル
+#pragma mark - 検索モード切り替え(完全一致/範囲/不明値)
 
-- (void)rangeSwitchChanged {
-    if (self.rangeSwitch.isOn && self.currentType == MEValueTypeString) {
-        self.rangeSwitch.on = NO;
-        self.statusLabel.text = @"String型は範囲検索に対応していません";
+- (void)modeControlChanged {
+    if (self.modeControl.selectedSegmentIndex != MESearchModeExact && self.currentType == MEValueTypeString) {
+        self.modeControl.selectedSegmentIndex = MESearchModeExact;
+        self.statusLabel.text = @"String型は範囲検索・不明値検索に対応していません";
         return;
     }
-    [self updateValueFieldLayout];
+    [self updateModeLayout];
 }
 
-- (void)updateValueFieldLayout {
-    BOOL range = self.rangeSwitch.isOn;
+- (void)updateModeLayout {
+    MESearchMode mode = (MESearchMode)self.modeControl.selectedSegmentIndex;
     CGFloat fullWidth = self.valueField.superview.bounds.size.width;
     CGFloat pad = 10;
     CGFloat y = self.valueField.frame.origin.y;
     CGFloat h = self.valueField.frame.size.height;
+    CGFloat halfWidth = (fullWidth - pad * 3) / 2;
 
-    if (range) {
-        CGFloat halfWidth = (fullWidth - pad * 3) / 2;
-        self.valueField.frame = CGRectMake(pad, y, halfWidth, h);
-        self.valueField.placeholder = @"最小値";
-        self.maxValueField.frame = CGRectMake(pad * 2 + halfWidth, y, halfWidth, h);
-        self.maxValueField.hidden = NO;
-    } else {
-        self.valueField.frame = CGRectMake(pad, y, fullWidth - pad * 2, h);
-        self.valueField.placeholder = @"検索する値";
-        self.maxValueField.hidden = YES;
-        [self.maxValueField resignFirstResponder];
+    self.maxValueField.hidden = YES;
+    self.conditionButton.hidden = YES;
+
+    switch (mode) {
+        case MESearchModeExact:
+            self.valueField.frame = CGRectMake(pad, y, fullWidth - pad * 2, h);
+            self.valueField.placeholder = @"検索する値";
+            [self.maxValueField resignFirstResponder];
+            break;
+        case MESearchModeRange:
+            self.valueField.frame = CGRectMake(pad, y, halfWidth, h);
+            self.valueField.placeholder = @"最小値";
+            self.maxValueField.frame = CGRectMake(pad * 2 + halfWidth, y, halfWidth, h);
+            self.maxValueField.hidden = NO;
+            break;
+        case MESearchModeUnknown:
+            self.valueField.frame = CGRectMake(pad, y, halfWidth, h);
+            self.valueField.placeholder = @"増減量";
+            self.conditionButton.frame = CGRectMake(pad * 2 + halfWidth, y, halfWidth, h);
+            self.conditionButton.hidden = NO;
+            [self.maxValueField resignFirstResponder];
+            break;
     }
+    [self updateActionButtonTitles];
+}
+
+- (void)updateConditionButtonTitle {
+    [self.conditionButton setTitle:MEChangeConditionName(self.currentChangeCondition) forState:UIControlStateNormal];
+}
+
+- (void)conditionButtonTapped {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"絞込条件を選択" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    sheet.popoverPresentationController.sourceView = self.conditionButton;
+    sheet.popoverPresentationController.sourceRect = self.conditionButton.bounds;
+
+    MEChangeCondition allConditions[] = {
+        MEChangeConditionIncreased, MEChangeConditionDecreased,
+        MEChangeConditionChanged, MEChangeConditionUnchanged,
+        MEChangeConditionIncreasedBy, MEChangeConditionDecreasedBy,
+    };
+    for (NSUInteger i = 0; i < sizeof(allConditions) / sizeof(allConditions[0]); i++) {
+        MEChangeCondition condition = allConditions[i];
+        [sheet addAction:[UIAlertAction actionWithTitle:MEChangeConditionName(condition) style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            self.currentChangeCondition = condition;
+            [self updateConditionButtonTitle];
+            self.valueField.placeholder = MEChangeConditionNeedsDelta(condition) ? @"増減量" : @"(この条件では未使用)";
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 
 #pragma mark - 検索・絞込
@@ -495,38 +551,67 @@ static NSString *const kCellReuseID = @"MEResultCell";
             return;
         }
     }
-    [updated insertObject:[[MEMatch alloc] initWithAddress:address type:type] atIndex:0];
+    MEMatch *newMatch = [[MEMatch alloc] initWithAddress:address type:type];
+    if (type != MEValueTypeString) {
+        // 不明値検索モードで絞込に混ぜても破綻しないよう、追加時点の値をスナップショットにしておく。
+        NSString *currentValue = [[MemScanner sharedScanner] readValueStringAtAddress:address type:type];
+        if (currentValue) {
+            newMatch.snapshotValue = strtod(currentValue.UTF8String, NULL);
+        }
+    }
+    [updated insertObject:newMatch atIndex:0];
     self.matches = updated;
     [self.tableView reloadData];
     self.narrowButton.enabled = self.matches.count > 0;
     self.statusLabel.text = [NSString stringWithFormat:@"0x%llx を追加しました", address];
 }
 
+- (void)updateActionButtonTitles {
+    MESearchMode mode = (MESearchMode)self.modeControl.selectedSegmentIndex;
+    [self.searchButton setTitle:(mode == MESearchModeUnknown) ? @"スキャン開始" : @"検索(新規)" forState:UIControlStateNormal];
+}
+
 - (void)searchTapped {
     [self.valueField resignFirstResponder];
     [self.maxValueField resignFirstResponder];
 
-    BOOL range = self.rangeSwitch.isOn;
+    MESearchMode mode = (MESearchMode)self.modeControl.selectedSegmentIndex;
     NSString *value = self.valueField.text ?: @"";
     NSString *maxValue = self.maxValueField.text ?: @"";
-    if (value.length == 0 || (range && maxValue.length == 0)) {
-        self.statusLabel.text = range ? @"最小値・最大値を入力してください" : @"値を入力してください";
+    if (mode == MESearchModeExact && value.length == 0) {
+        self.statusLabel.text = @"値を入力してください";
+        return;
+    }
+    if (mode == MESearchModeRange && (value.length == 0 || maxValue.length == 0)) {
+        self.statusLabel.text = @"最小値・最大値を入力してください";
         return;
     }
     MEValueType type = self.currentType;
     BOOL fullScan = self.fullScanSwitch.isOn;
 
     [self setUIBusy:YES];
-    self.statusLabel.text = @"検索中…";
+    self.statusLabel.text = (mode == MESearchModeUnknown) ? @"スキャン中…" : @"検索中…";
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSArray<MEMatch *> *results = range
-            ? [[MemScanner sharedScanner] scanForRangeMin:value max:maxValue type:type fullScan:fullScan]
-            : [[MemScanner sharedScanner] scanForValueString:value type:type fullScan:fullScan];
+        NSArray<MEMatch *> *results;
+        switch (mode) {
+            case MESearchModeExact:
+                results = [[MemScanner sharedScanner] scanForValueString:value type:type fullScan:fullScan];
+                break;
+            case MESearchModeRange:
+                results = [[MemScanner sharedScanner] scanForRangeMin:value max:maxValue type:type fullScan:fullScan];
+                break;
+            case MESearchModeUnknown:
+                results = [[MemScanner sharedScanner] captureAllValuesOfType:type fullScan:fullScan];
+                break;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             self.matches = results;
             [self.tableView reloadData];
-            self.statusLabel.text = [NSString stringWithFormat:@"%lu件ヒット", (unsigned long)results.count];
+            BOOL capped = mode == MESearchModeUnknown && results.count >= MEMaxUnknownScanCandidates;
+            self.statusLabel.text = capped
+                ? [NSString stringWithFormat:@"%lu件キャプチャ(上限に達したため打ち切り)", (unsigned long)results.count]
+                : [NSString stringWithFormat:@"%lu件ヒット", (unsigned long)results.count];
             [self setUIBusy:NO];
         });
     });
@@ -536,19 +621,36 @@ static NSString *const kCellReuseID = @"MEResultCell";
     [self.valueField resignFirstResponder];
     [self.maxValueField resignFirstResponder];
 
-    BOOL range = self.rangeSwitch.isOn;
+    if (self.matches.count == 0) return;
+
+    MESearchMode mode = (MESearchMode)self.modeControl.selectedSegmentIndex;
     NSString *value = self.valueField.text ?: @"";
     NSString *maxValue = self.maxValueField.text ?: @"";
-    if (value.length == 0 || (range && maxValue.length == 0) || self.matches.count == 0) return;
+    MEChangeCondition condition = self.currentChangeCondition;
+    if (mode == MESearchModeExact && value.length == 0) return;
+    if (mode == MESearchModeRange && (value.length == 0 || maxValue.length == 0)) return;
+    if (mode == MESearchModeUnknown && MEChangeConditionNeedsDelta(condition) && value.length == 0) {
+        self.statusLabel.text = @"増減量を入力してください";
+        return;
+    }
 
     NSArray<MEMatch *> *previous = self.matches;
     [self setUIBusy:YES];
     self.statusLabel.text = @"絞込中…";
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSArray<MEMatch *> *results = range
-            ? [[MemScanner sharedScanner] narrowMatchesForRange:previous min:value max:maxValue]
-            : [[MemScanner sharedScanner] narrowMatches:previous valueString:value];
+        NSArray<MEMatch *> *results;
+        switch (mode) {
+            case MESearchModeExact:
+                results = [[MemScanner sharedScanner] narrowMatches:previous valueString:value];
+                break;
+            case MESearchModeRange:
+                results = [[MemScanner sharedScanner] narrowMatchesForRange:previous min:value max:maxValue];
+                break;
+            case MESearchModeUnknown:
+                results = [[MemScanner sharedScanner] narrowMatchesByChange:previous condition:condition deltaString:value];
+                break;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             self.matches = results;
             [self.tableView reloadData];

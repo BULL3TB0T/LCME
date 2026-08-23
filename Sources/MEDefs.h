@@ -29,4 +29,20 @@ FOUNDATION_EXPORT NSUInteger MEValueTypeFixedSize(MEValueType type);
 FOUNDATION_EXPORT const double MEFloatTolerance;
 FOUNDATION_EXPORT const double MEDoubleTolerance;
 
+/// 不明値検索の絞り込み条件。Stringには非対応。
+typedef NS_ENUM(NSInteger, MEChangeCondition) {
+    MEChangeConditionIncreased = 0,   // 増加した
+    MEChangeConditionDecreased,       // 減少した
+    MEChangeConditionChanged,         // 変化した
+    MEChangeConditionUnchanged,       // 変化していない
+    MEChangeConditionIncreasedBy,     // 指定量ずつ増加した
+    MEChangeConditionDecreasedBy,     // 指定量ずつ減少した
+};
+
+/// 変化条件の表示名
+FOUNDATION_EXPORT NSString *MEChangeConditionName(MEChangeCondition condition);
+
+/// 絞り込みに増減量の入力が必要な条件かどうか(指定量ずつ増加/減少)
+FOUNDATION_EXPORT BOOL MEChangeConditionNeedsDelta(MEChangeCondition condition);
+
 NS_ASSUME_NONNULL_END
