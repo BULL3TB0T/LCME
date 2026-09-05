@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "MEOverlayWindow.h"
+#import "MEDebugLog.h"
 
 // -[UIWindow makeKeyAndVisible]をフックし、実際にウィンドウが可視化されたタイミングで
 // オーバーレイを表示する。UIApplicationDidFinishLaunchingNotificationはUnity等の
@@ -14,6 +15,7 @@
 @implementation UIWindow (MEOverlayTrigger)
 
 - (void)me_makeKeyAndVisible {
+    MELog(@"trigger: -[UIWindow makeKeyAndVisible] called on %@", self);
     [self me_makeKeyAndVisible]; // スワップ後はこの呼び出しが元の実装を指す
     dispatch_async(dispatch_get_main_queue(), ^{
         [MEOverlayWindow presentOverlay];
@@ -31,6 +33,9 @@ static void MESwizzleMakeKeyAndVisible(void) {
     Method swizzledMethod = class_getInstanceMethod(cls, swizzledSelector);
     if (originalMethod && swizzledMethod) {
         method_exchangeImplementations(originalMethod, swizzledMethod);
+        MELog(@"makeKeyAndVisible swizzle installed");
+    } else {
+        MELog(@"makeKeyAndVisible swizzle FAILED (originalMethod=%p swizzledMethod=%p)", originalMethod, swizzledMethod);
     }
 }
 
@@ -41,6 +46,7 @@ static void MEStartRetryTimer(void) {
     __block NSInteger attemptsRemaining = 20; // 0.5秒間隔 x 20回 = 最大10秒
     __block void (^retry)(void) = nil;
     void (^retryBlock)(void) = ^{
+        MELog(@"trigger: retry timer tick (remaining=%ld)", (long)attemptsRemaining);
         [MEOverlayWindow presentOverlay];
         attemptsRemaining--;
         if (attemptsRemaining > 0) {
@@ -64,10 +70,15 @@ static void MEStartRetryTimer(void) {
 ///    場合は何もせず戻るだけなので、この仕組みで安全に繰り返し試行できる)
 __attribute__((constructor))
 static void MEEntryPoint(void) {
+    MELog(@"MEEntryPoint: constructor called");
+
     MESwizzleMakeKeyAndVisible();
 
-    if ([UIApplication respondsToSelector:@selector(sharedApplication)] && UIApplication.sharedApplication != nil) {
+    BOOL hasSharedApp = [UIApplication respondsToSelector:@selector(sharedApplication)] && UIApplication.sharedApplication != nil;
+    MELog(@"MEEntryPoint: UIApplication.sharedApplication exists = %d", hasSharedApp);
+    if (hasSharedApp) {
         dispatch_async(dispatch_get_main_queue(), ^{
+            MELog(@"trigger: immediate check (sharedApplication already existed)");
             [MEOverlayWindow presentOverlay];
         });
     }
@@ -76,6 +87,7 @@ static void MEEntryPoint(void) {
                                                         object:nil
                                                          queue:[NSOperationQueue mainQueue]
                                                     usingBlock:^(NSNotification * _Nonnull note) {
+        MELog(@"trigger: UIApplicationDidFinishLaunchingNotification fired");
         [MEOverlayWindow presentOverlay];
     }];
 
