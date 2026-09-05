@@ -12,6 +12,23 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     MESearchModeUnknown,     // 不明値検索(増加/減少/変化/不変/増減量指定)
 };
 
+// オーバーレイは対象アプリの既存ウィンドウに子ViewControllerとして相乗りする
+// (独立したUIWindowは作らない)ため、パネル外へのタップは自前でシブリングの
+// ビューへ受け流す必要がある。ヒット対象が自分自身(=空きスペース)だった場合に
+// nilを返すことで、UIKitが同じ親を持つ下層のビュー(対象アプリ本体)へ
+// タッチを回すようにする。
+@interface MEPassthroughView : UIView
+@end
+
+@implementation MEPassthroughView
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hitView = [super hitTest:point withEvent:event];
+    return hitView == self ? nil : hitView;
+}
+
+@end
+
 @interface MEOverlayViewController () <UITableViewDataSource, UITableViewDelegate, MEResultCellDelegate, UITextFieldDelegate>
 
 @property (nonatomic, strong) UIButton *toggleButton;
@@ -46,6 +63,14 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 
 @implementation MEOverlayViewController
 
+- (void)loadView {
+    // viewDidLoad内のレイアウト計算がself.view.boundsを直接使うため、
+    // (呼び出し側で後からframeを上書きするにせよ)ここで画面サイズの
+    // frameを持たせておく。デフォルトのUIViewController.loadView実装は
+    // これと同等の挙動をするが、MEPassthroughViewを使うために明示している。
+    self.view = [[MEPassthroughView alloc] initWithFrame:[UIScreen mainScreen].bounds];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor clearColor];
@@ -55,6 +80,19 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     [self buildToggleButton];
     [self buildPanel];
     self.panelView.hidden = YES;
+
+    [self startStayOnTopTimer];
+}
+
+#pragma mark - 前面維持
+
+// 対象アプリが後から追加するビューにオーバーレイが埋もれないよう、
+// 定期的に自身のビューを親内の最前面へ戻す。子ViewControllerとして
+// 相乗りする都合上、UIWindowのwindowLevelのような仕組みが使えないための対策。
+- (void)startStayOnTopTimer {
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        [self.view.superview bringSubviewToFront:self.view];
+    }];
 }
 
 #pragma mark - トグルボタン(常時表示・ドラッグ可能)

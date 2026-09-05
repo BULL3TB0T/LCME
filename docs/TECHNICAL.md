@@ -12,11 +12,12 @@
 | `Sources/MEMachVM.h` | iOS SDKでは`#error`によりブロックされている`mach_vm_*`系関数のプロトタイプを手動宣言 |
 | `Sources/MemScanner.*` | メモリ領域の列挙・スキャン・絞り込み・読み書きのコア |
 | `Sources/FreezeManager.*` | 書き込みループ方式によるfreeze実装 |
-| `Sources/MEOverlayWindow.*` | 最前面オーバーレイ用`UIWindow`。パネル外タップの背後アプリへの通過処理 |
+| `Sources/MEOverlayPresenter.*` | 対象アプリの既存ウィンドウにオーバーレイを子ViewControllerとして載せる役割 |
 | `Sources/MEOverlayViewController.*` | トグルボタン・パネルUI本体 |
 | `Sources/MEResultCell.*` | 検索結果一覧の1行(アドレス・値編集・freezeトグル) |
-| `Sources/MEConstructor.m` | `__attribute__((constructor))`によるdylibロード時の自動起動 |
+| `Sources/MEConstructor.m` | `__attribute__((constructor))`によるdylibロード時の自動起動、複数の表示トリガー |
 | `Sources/MEDefs.*` | 対応する値の型と定数(許容誤差など)の定義 |
+| `Sources/MEDebugLog.*` | アプリ互換性調査用の簡易ログ(対象アプリのDocuments/lcme-debug.logへ出力) |
 
 ## なぜ非脱獄(no-jailbreak)で動くのか
 
@@ -77,12 +78,34 @@ String型はこの一連の機能の対象外(空配列を返す)。
 なってしまうためです。エントリの配列はメインスレッド(UI操作)とタイマースレッドの両方から
 アクセスされるため`@synchronized`で保護しています。
 
+## オーバーレイの載せ方(独立UIWindowを使わない理由)
+
+当初は独立した`UIWindow`(`initWithFrame:`)を最前面に重ねる方式だったが、
+`UIApplicationSceneManifest`を宣言しているScene対応アプリ(Unity製アプリ等でよく見られる)
+では、どのUIWindowSceneにも属さないUIWindowが描画対象として扱われず表示されないことが
+実機検証(Unity製ゲームcom.noorgames.timbercraftで再現)でわかった。`connectedScenes`の
+状態でScene対応/非対応を判定しようとしても、`UIApplicationDidFinishLaunchingNotification`
+発火時点ではScene対応アプリでもまだシーンが1つも接続されていないことがあり、タイミングでの
+判定は信頼できなかった。
+
+そこで`MEOverlayPresenter`は独立したUIWindowを作らず、**対象アプリの既存ウィンドウに
+子ViewControllerとして相乗りする**方式に変更した(`UIApplication.windows`からkeyWindowを
+探し、その`rootViewController`に`addChildViewController:`する)。`UIApplication.windows`は
+iOS 15で非推奨(代替は`UIWindowScene.windows`)だが、Scene対応/非対応を問わず全シーン横断で
+利用できる数少ない手段であり、実際にiOS 15+でも引き続き機能する。この設計は同種の
+フローティングUI系tweak([SatellaJailed](https://github.com/Paisseon/SatellaJailed)の
+`WindowHook`/`UIViewController.add(_:)`)を参考にした。
+
+独立したUIWindowの`windowLevel`が使えなくなる代わりに、`MEOverlayViewController`が
+1秒間隔で自身のビューを親内の最前面へ戻し続けることで、対象アプリが後から追加する
+ビューに埋もれないようにしている。
+
 ## UI実装で工夫した点
 
-- **背後アプリへのタップ透過**: `MEOverlayWindow`は`hitTest:withEvent:`をオーバーライドし、
-  パネル・トグルボタン以外の領域へのタップではrootViewControllerのビュー自身がヒットした
-  場合に`nil`を返す。これによりUIKitがそのタッチを一つ後ろのウィンドウ(対象アプリ本体)へ
-  回すため、パネル外は素通しになる
+- **背後アプリへのタップ透過**: `MEPassthroughView`(`MEOverlayViewController`のルートビュー)は
+  `hitTest:withEvent:`をオーバーライドし、パネル・トグルボタン以外の領域へのタップでは
+  自分自身がヒットした場合に`nil`を返す。これによりUIKitが同じ親を持つ下層のビュー
+  (対象アプリ本体)へタッチを回すため、パネル外は素通しになる
 - **候補一覧の自動更新**: パネルを開いている間、0.5秒間隔で値の変動を追跡する。素朴に
   `UITableView reloadData`を呼ぶと、テーブルのセル再利用(dequeue)が発生し、値を編集中の
   セルであっても`firstResponder`状態が壊れてキーボードが閉じてしまう不具合があったため、

@@ -12,11 +12,12 @@ and usage, see [README-EN.md](../README-EN.md).
 | `Sources/MEMachVM.h` | Manually declares prototypes for `mach_vm_*` functions that the iOS SDK blocks with `#error` |
 | `Sources/MemScanner.*` | Core region enumeration, scanning, narrowing, and read/write logic |
 | `Sources/FreezeManager.*` | Write-loop freeze implementation |
-| `Sources/MEOverlayWindow.*` | Topmost overlay `UIWindow`; passes taps outside the panel through to the app below |
+| `Sources/MEOverlayPresenter.*` | Attaches the overlay to the target app's existing window as a child view controller |
 | `Sources/MEOverlayViewController.*` | The toggle button and panel UI |
 | `Sources/MEResultCell.*` | One row of the result list (address, value edit, freeze toggle) |
-| `Sources/MEConstructor.m` | Auto-starts on dylib load via `__attribute__((constructor))` |
+| `Sources/MEConstructor.m` | Auto-starts on dylib load via `__attribute__((constructor))`, several display triggers |
 | `Sources/MEDefs.*` | Supported value types and constants (e.g. tolerance) |
+| `Sources/MEDebugLog.*` | Lightweight diagnostic log for app-compatibility issues (writes to the target app's Documents/lcme-debug.log) |
 
 ## Why this works without a jailbreak
 
@@ -81,12 +82,38 @@ suspension, because suspending the app's UI thread from an in-process injection 
 freeze the overlay itself, making it impossible to unfreeze. The entry array is accessed
 from both the main thread (UI) and the timer thread, so it's protected with `@synchronized`.
 
+## How the overlay attaches (why not an independent UIWindow)
+
+The overlay originally used an independent `UIWindow` (created via `initWithFrame:`)
+layered on top at a very high window level. Testing on a real device revealed that apps
+declaring `UIApplicationSceneManifest` (common for Unity-based apps) can simply not render
+a `UIWindow` that isn't attached to any `UIWindowScene` (reproduced with the Unity game
+com.noorgames.timbercraft). Trying to detect scene support via `connectedScenes` wasn't
+reliable either: even scene-based apps can have zero connected scenes at the exact moment
+`UIApplicationDidFinishLaunchingNotification` fires, so timing-based detection gave false
+negatives.
+
+`MEOverlayPresenter` therefore never creates an independent `UIWindow`. Instead it
+**attaches to the target app's own existing window as a child view controller** — it finds
+the key window via `UIApplication.windows` and calls `addChildViewController:` on that
+window's `rootViewController`. `UIApplication.windows` is deprecated as of iOS 15 (in favor
+of `UIWindowScene.windows`), but it remains one of the few ways to find the key window
+across both scene-based and classic apps, and it still works on iOS 15+ in practice. This
+design follows the same pattern used by other floating-UI tweaks, e.g.
+[SatellaJailed](https://github.com/Paisseon/SatellaJailed)'s `WindowHook` /
+`UIViewController.add(_:)`.
+
+Without an independent `UIWindow`, there's no `windowLevel` to rely on for staying on top,
+so `MEOverlayViewController` re-asserts itself as the frontmost sibling in its superview
+every second, so it doesn't get buried under views the target app adds later.
+
 ## UI implementation notes
 
-- **Pass-through taps**: `MEOverlayWindow` overrides `hitTest:withEvent:` and returns `nil`
-  whenever the hit view is the root view controller's own view (i.e. empty space outside
-  the panel/toggle). This tells UIKit to route the touch to the next window behind it
-  (the target app itself), so anything outside the panel passes straight through
+- **Pass-through taps**: `MEPassthroughView` (the root view of `MEOverlayViewController`)
+  overrides `hitTest:withEvent:` and returns `nil` whenever the hit view is itself (i.e.
+  empty space outside the panel/toggle). This tells UIKit to route the touch to the sibling
+  view below it in the same parent (the target app's own view), so anything outside the
+  panel passes straight through
 - **Live-updating candidate list**: while the panel is open, values are refreshed every
   0.5s. Naively calling `UITableView reloadData` triggers cell reuse (dequeue), which broke
   `firstResponder` state (and dismissed the keyboard) even for a cell currently being
