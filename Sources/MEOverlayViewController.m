@@ -6,18 +6,6 @@
 
 static NSString *const kCellReuseID = @"MEResultCell";
 
-static NSString *MEEnglishChangeConditionName(MEChangeCondition condition) {
-    switch (condition) {
-        case MEChangeConditionIncreased: return @"Increased";
-        case MEChangeConditionDecreased: return @"Decreased";
-        case MEChangeConditionChanged: return @"Changed";
-        case MEChangeConditionUnchanged: return @"Unchanged";
-        case MEChangeConditionIncreasedBy: return @"Increased By";
-        case MEChangeConditionDecreasedBy: return @"Decreased By";
-    }
-    return @"Unknown";
-}
-
 typedef NS_ENUM(NSInteger, MESearchMode) {
     MESearchModeExact = 0,   // 完全一致
     MESearchModeRange,       // 範囲検索(min〜max)
@@ -93,20 +81,18 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     [self buildPanel];
     self.panelView.hidden = YES;
 
+    [self startStayOnTopTimer];
 }
 
-#pragma mark - Window and orientation changes
+#pragma mark - 前面維持
 
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    if (!self.toggleButton || !self.panelView) return;
-    CGRect available = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets);
-    if (CGRectIsEmpty(available)) return;
-    CGFloat scale = MIN(1.0, MIN(CGRectGetWidth(available) / CGRectGetWidth(self.panelView.bounds),
-                                 CGRectGetHeight(available) / CGRectGetHeight(self.panelView.bounds)));
-    self.panelView.transform = CGAffineTransformMakeScale(scale, scale);
-    [self clampViewToScreen:self.toggleButton];
-    [self clampViewToScreen:self.panelView];
+// 対象アプリが後から追加するビューにオーバーレイが埋もれないよう、
+// 定期的に自身のビューを親内の最前面へ戻す。子ViewControllerとして
+// 相乗りする都合上、UIWindowのwindowLevelのような仕組みが使えないための対策。
+- (void)startStayOnTopTimer {
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        [self.view.superview bringSubviewToFront:self.view];
+    }];
 }
 
 #pragma mark - トグルボタン(常時表示・ドラッグ可能)
@@ -159,20 +145,11 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 }
 
 - (void)clampViewToScreen:(UIView *)view {
-    CGRect available = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets);
-    if (CGRectIsEmpty(available)) return;
+    CGRect screen = self.view.bounds;
     CGRect frame = view.frame;
-    CGFloat halfWidth = CGRectGetWidth(frame) / 2.0;
-    CGFloat halfHeight = CGRectGetHeight(frame) / 2.0;
-    CGFloat minX = CGRectGetMinX(available) + halfWidth;
-    CGFloat maxX = CGRectGetMaxX(available) - halfWidth;
-    CGFloat minY = CGRectGetMinY(available) + halfHeight;
-    CGFloat maxY = CGRectGetMaxY(available) - halfHeight;
-    // Use center rather than frame when the panel has a scale transform.
-    CGPoint center = view.center;
-    center.x = minX > maxX ? CGRectGetMidX(available) : MAX(minX, MIN(center.x, maxX));
-    center.y = minY > maxY ? CGRectGetMidY(available) : MAX(minY, MIN(center.y, maxY));
-    if (!CGPointEqualToPoint(view.center, center)) view.center = center;
+    CGFloat x = MAX(0, MIN(frame.origin.x, screen.size.width - frame.size.width));
+    CGFloat y = MAX(0, MIN(frame.origin.y, screen.size.height - frame.size.height));
+    view.frame = CGRectMake(x, y, frame.size.width, frame.size.height);
 }
 
 - (void)toggleExpanded {
@@ -234,7 +211,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     panel.layer.masksToBounds = YES;
     panel.layer.borderWidth = 1;
     panel.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.15].CGColor;
-    panel.autoresizingMask = UIViewAutoresizingNone;
+    panel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
     [self.view addSubview:panel];
     self.panelView = panel;
 
@@ -402,8 +379,6 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     // ステータス表示
     UILabel *status = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, width - pad * 2, 18)];
     status.font = [UIFont systemFontOfSize:11];
-    status.adjustsFontSizeToFitWidth = YES;
-    status.minimumScaleFactor = 0.75;
     status.textColor = [UIColor lightGrayColor];
     status.text = @"Enter a value to scan";
     [panel addSubview:status];
@@ -425,7 +400,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 
     UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     spinner.color = [UIColor whiteColor];
-    spinner.center = CGPointMake(CGRectGetMidX(panel.bounds), CGRectGetMidY(panel.bounds));
+    spinner.center = panel.center;
     spinner.hidesWhenStopped = YES;
     [panel addSubview:spinner];
     self.spinner = spinner;
@@ -435,8 +410,6 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     button.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
     button.tintColor = [UIColor whiteColor];
     button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    button.titleLabel.adjustsFontSizeToFitWidth = YES;
-    button.titleLabel.minimumScaleFactor = 0.75;
     button.layer.cornerRadius = 6;
 }
 
@@ -445,8 +418,6 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     button.tintColor = [UIColor whiteColor];
     button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
-    button.titleLabel.adjustsFontSizeToFitWidth = YES;
-    button.titleLabel.minimumScaleFactor = 0.75;
     button.layer.cornerRadius = 6;
 }
 
@@ -536,7 +507,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 }
 
 - (void)updateConditionButtonTitle {
-    [self.conditionButton setTitle:MEEnglishChangeConditionName(self.currentChangeCondition) forState:UIControlStateNormal];
+    [self.conditionButton setTitle:MEChangeConditionName(self.currentChangeCondition) forState:UIControlStateNormal];
 }
 
 - (void)conditionButtonTapped {
@@ -551,7 +522,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     };
     for (NSUInteger i = 0; i < sizeof(allConditions) / sizeof(allConditions[0]); i++) {
         MEChangeCondition condition = allConditions[i];
-        [sheet addAction:[UIAlertAction actionWithTitle:MEEnglishChangeConditionName(condition) style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        [sheet addAction:[UIAlertAction actionWithTitle:MEChangeConditionName(condition) style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
             self.currentChangeCondition = condition;
             [self updateConditionButtonTitle];
             self.valueField.placeholder = MEChangeConditionNeedsDelta(condition) ? @"Delta" : @"Not required";

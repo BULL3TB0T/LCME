@@ -5,70 +5,43 @@
 @implementation MEOverlayPresenter
 
 static MEOverlayViewController *MEOverlay;
+static NSTimer *MEReattachTimer;
 
-+ (BOOL)isUsableWindow:(UIWindow *)window {
-    if (window.hidden || window.alpha <= 0.01 || !window.rootViewController ||
-        CGRectIsEmpty(window.bounds) || window.windowLevel != UIWindowLevelNormal) {
-        return NO;
-    }
-    UIWindowScene *scene = window.windowScene;
-    if (scene && scene.activationState != UISceneActivationStateForegroundActive &&
-                 scene.activationState != UISceneActivationStateForegroundInactive) {
-        return NO;
-    }
-    return YES;
-}
-
-+ (nullable UIWindow *)findHostWindow {
-    UIApplication *app = UIApplication.sharedApplication;
-    NSMutableOrderedSet<UIWindow *> *windows = [NSMutableOrderedSet orderedSet];
-    for (UIScene *scene in app.connectedScenes) {
-        if ([scene isKindOfClass:UIWindowScene.class] &&
-            (scene.activationState == UISceneActivationStateForegroundActive ||
-             scene.activationState == UISceneActivationStateForegroundInactive)) {
-            [windows addObjectsFromArray:((UIWindowScene *)scene).windows];
-        }
-    }
-    // Legacy applications and some container-hosted apps do not expose scenes.
+// UIApplication.windowsはiOS15で非推奨(代替はUIWindowScene.windows)だが、
+// Scene対応/非対応どちらのアプリでも全シーン横断でキーウィンドウを取得できる
+// 数少ない方法であり、Scene接続状況を自前で判定する必要がなくなる。
+// 実際にiOS15+でも引き続き機能する(SatellaJailed等の他tweakでも同様の実績あり)。
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [windows addObjectsFromArray:app.windows];
-#pragma clang diagnostic pop
 
-    UIWindow *best = nil;
-    CGFloat bestArea = 0;
++ (nullable UIWindow *)findHostWindow {
+    NSArray<UIWindow *> *windows = UIApplication.sharedApplication.windows;
     for (UIWindow *window in windows) {
-        if (![self isUsableWindow:window]) continue;
-        if (window.isKeyWindow) return window;
-        CGFloat area = CGRectGetWidth(window.bounds) * CGRectGetHeight(window.bounds);
-        if (!best || area > bestArea || (area == bestArea && window == MEOverlay.viewIfLoaded.window)) {
-            best = window;
-            bestArea = area;
+        if (window.isKeyWindow && window.rootViewController != nil) {
+            return window;
         }
     }
-    return best;
+    // keyWindowがまだ無くても、rootViewControllerを持つウィンドウがあれば拾う。
+    for (UIWindow *window in windows) {
+        if (window.rootViewController != nil) {
+            return window;
+        }
+    }
+    return nil;
 }
 
-+ (nullable UIViewController *)hostControllerInWindow:(UIWindow *)window {
-    UIViewController *host = window.rootViewController;
-    // A full-screen presented controller may hide or remove the root's view.
-    // Do not move the overlay into an alert or its own selection sheet.
-    while (host.presentedViewController) {
-        UIViewController *next = host.presentedViewController;
-        if (next == MEOverlay || next == MEOverlay.presentedViewController ||
-            [next isKindOfClass:UIAlertController.class] || next.isBeingDismissed ||
-            next.isBeingPresented) break;
-        if (next.viewIfLoaded.window != window) break;
-        UIModalPresentationStyle style = next.modalPresentationStyle;
-        if (style != UIModalPresentationFullScreen &&
-            style != UIModalPresentationOverFullScreen &&
-            style != UIModalPresentationCurrentContext &&
-            style != UIModalPresentationOverCurrentContext &&
-            host.viewIfLoaded.window == window) break;
-        host = next;
+// Prefer the original window lookup. If it points at a hidden startup
+// window, prefer an available visible application window instead.
++ (nullable UIWindow *)currentHostWindow {
+    UIWindow *original = [self findHostWindow];
+    if (original && !original.hidden && original.alpha > 0) return original;
+    for (UIWindow *window in UIApplication.sharedApplication.windows) {
+        if (window.rootViewController && !window.hidden && window.alpha > 0 && window.isKeyWindow) return window;
     }
-    if (host.viewIfLoaded.window != window || host.viewIfLoaded.hidden) return nil;
-    return host;
+    for (UIWindow *window in UIApplication.sharedApplication.windows) {
+        if (window.rootViewController && !window.hidden && window.alpha > 0 && window.windowLevel == UIWindowLevelNormal) return window;
+    }
+    return original;
 }
 
 + (void)presentOverlay {
@@ -76,21 +49,33 @@ static MEOverlayViewController *MEOverlay;
         dispatch_async(dispatch_get_main_queue(), ^{ [self presentOverlay]; });
         return;
     }
-    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
-    UIWindow *window = [self findHostWindow];
-    if (!window) return;
-    UIViewController *host = [self hostControllerInWindow:window];
-    if (!host) return;
-    UIView *hostView = host.viewIfLoaded;
-    if (!hostView || CGRectIsEmpty(hostView.bounds)) return;
-    // Do not interrupt our own modal UI while it is being used.
-    if (MEOverlay.presentedViewController && MEOverlay.viewIfLoaded.window == window) return;
+    UIWindow *hostWindow = [self currentHostWindow];
+    if (!hostWindow) return;
+    UIViewController *hostRootVC = hostWindow.rootViewController;
+    if (!hostRootVC) return;
+
+    // Preserve the original root attachment for startup. Only follow a
+    // presented controller if its visible view replaces/covers the root.
+    UIViewController *host = hostRootVC;
+    if (MEOverlay.presentedViewController) return;
+    while (host.presentedViewController) {
+        UIViewController *next = host.presentedViewController;
+        if (next == MEOverlay || [next isKindOfClass:UIAlertController.class] ||
+            next.isBeingPresented || next.isBeingDismissed ||
+            next.viewIfLoaded.window != hostWindow) break;
+        if (host.viewIfLoaded.window != hostWindow ||
+            next.modalPresentationStyle == UIModalPresentationFullScreen ||
+            next.modalPresentationStyle == UIModalPresentationOverFullScreen) {
+            host = next;
+        } else {
+            break;
+        }
+    }
 
     if (!MEOverlay) MEOverlay = [[MEOverlayViewController alloc] init];
+    UIView *hostView = host.view;
     UIView *overlayView = MEOverlay.view;
-    BOOL needsAttach = MEOverlay.parentViewController != host || overlayView.superview != hostView;
-    if (needsAttach) {
-        [overlayView endEditing:YES];
+    if (MEOverlay.parentViewController != host || overlayView.superview != hostView) {
         if (MEOverlay.parentViewController) {
             [MEOverlay willMoveToParentViewController:nil];
             [overlayView removeFromSuperview];
@@ -98,22 +83,25 @@ static MEOverlayViewController *MEOverlay;
         } else {
             [overlayView removeFromSuperview];
         }
-        [host addChildViewController:MEOverlay];
         overlayView.frame = hostView.bounds;
+        if (CGRectIsEmpty(overlayView.frame)) overlayView.frame = hostWindow.bounds;
         overlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [host addChildViewController:MEOverlay];
         [hostView addSubview:overlayView];
         [MEOverlay didMoveToParentViewController:host];
-        MELog(@"presentOverlay: overlay attached to %@ (window=%@)", NSStringFromClass(host.class), window);
-    } else if (!CGRectEqualToRect(overlayView.frame, hostView.bounds)) {
-        overlayView.frame = hostView.bounds;
+        MELog(@"presentOverlay: attached to %@ (window=%@)", NSStringFromClass(host.class), hostWindow);
     }
-    if (hostView.subviews.lastObject != overlayView) {
-        [hostView bringSubviewToFront:overlayView];
-    }
-    if (needsAttach) {
-        [overlayView setNeedsLayout];
-        [overlayView layoutIfNeeded];
+
+    // Start only after a successful initial attachment. Preserve the
+    // constructor's original startup hook and retries.
+    if (!MEReattachTimer) {
+        MEReattachTimer = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+            [MEOverlayPresenter presentOverlay];
+        }];
+        [NSRunLoop.mainRunLoop addTimer:MEReattachTimer forMode:NSRunLoopCommonModes];
     }
 }
+
+#pragma clang diagnostic pop
 
 @end
