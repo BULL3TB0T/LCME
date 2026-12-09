@@ -6,6 +6,18 @@
 
 static NSString *const kCellReuseID = @"MEResultCell";
 
+static NSString *MEEnglishChangeConditionName(MEChangeCondition condition) {
+    switch (condition) {
+        case MEChangeConditionIncreased: return @"Increased";
+        case MEChangeConditionDecreased: return @"Decreased";
+        case MEChangeConditionChanged: return @"Changed";
+        case MEChangeConditionUnchanged: return @"Unchanged";
+        case MEChangeConditionIncreasedBy: return @"Increased By";
+        case MEChangeConditionDecreasedBy: return @"Decreased By";
+    }
+    return @"Unknown";
+}
+
 typedef NS_ENUM(NSInteger, MESearchMode) {
     MESearchModeExact = 0,   // 完全一致
     MESearchModeRange,       // 範囲検索(min〜max)
@@ -81,18 +93,20 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     [self buildPanel];
     self.panelView.hidden = YES;
 
-    [self startStayOnTopTimer];
 }
 
-#pragma mark - 前面維持
+#pragma mark - Window and orientation changes
 
-// 対象アプリが後から追加するビューにオーバーレイが埋もれないよう、
-// 定期的に自身のビューを親内の最前面へ戻す。子ViewControllerとして
-// 相乗りする都合上、UIWindowのwindowLevelのような仕組みが使えないための対策。
-- (void)startStayOnTopTimer {
-    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
-        [self.view.superview bringSubviewToFront:self.view];
-    }];
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (!self.toggleButton || !self.panelView) return;
+    CGRect available = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets);
+    if (CGRectIsEmpty(available)) return;
+    CGFloat scale = MIN(1.0, MIN(CGRectGetWidth(available) / CGRectGetWidth(self.panelView.bounds),
+                                 CGRectGetHeight(available) / CGRectGetHeight(self.panelView.bounds)));
+    self.panelView.transform = CGAffineTransformMakeScale(scale, scale);
+    [self clampViewToScreen:self.toggleButton];
+    [self clampViewToScreen:self.panelView];
 }
 
 #pragma mark - トグルボタン(常時表示・ドラッグ可能)
@@ -145,11 +159,20 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 }
 
 - (void)clampViewToScreen:(UIView *)view {
-    CGRect screen = self.view.bounds;
+    CGRect available = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets);
+    if (CGRectIsEmpty(available)) return;
     CGRect frame = view.frame;
-    CGFloat x = MAX(0, MIN(frame.origin.x, screen.size.width - frame.size.width));
-    CGFloat y = MAX(0, MIN(frame.origin.y, screen.size.height - frame.size.height));
-    view.frame = CGRectMake(x, y, frame.size.width, frame.size.height);
+    CGFloat halfWidth = CGRectGetWidth(frame) / 2.0;
+    CGFloat halfHeight = CGRectGetHeight(frame) / 2.0;
+    CGFloat minX = CGRectGetMinX(available) + halfWidth;
+    CGFloat maxX = CGRectGetMaxX(available) - halfWidth;
+    CGFloat minY = CGRectGetMinY(available) + halfHeight;
+    CGFloat maxY = CGRectGetMaxY(available) - halfHeight;
+    // Use center rather than frame when the panel has a scale transform.
+    CGPoint center = view.center;
+    center.x = minX > maxX ? CGRectGetMidX(available) : MAX(minX, MIN(center.x, maxX));
+    center.y = minY > maxY ? CGRectGetMidY(available) : MAX(minY, MIN(center.y, maxY));
+    if (!CGPointEqualToPoint(view.center, center)) view.center = center;
 }
 
 - (void)toggleExpanded {
@@ -211,7 +234,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     panel.layer.masksToBounds = YES;
     panel.layer.borderWidth = 1;
     panel.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.15].CGColor;
-    panel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    panel.autoresizingMask = UIViewAutoresizingNone;
     [self.view addSubview:panel];
     self.panelView = panel;
 
@@ -259,7 +282,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     self.fullScanSwitch = fullScanSwitch;
 
     UILabel *fullScanLabel = [[UILabel alloc] initWithFrame:CGRectMake(width - pad - 51 - 74, y + 6, 70, 18)];
-    fullScanLabel.text = @"全領域";
+    fullScanLabel.text = @"Full Scan";
     fullScanLabel.font = [UIFont systemFontOfSize:11];
     fullScanLabel.textColor = [UIColor lightGrayColor];
     fullScanLabel.textAlignment = NSTextAlignmentRight;
@@ -269,7 +292,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     y += 34;
 
     // 検索モード切り替え(完全一致/範囲/不明値)。範囲・不明値はString非対応。
-    UISegmentedControl *modeControl = [[UISegmentedControl alloc] initWithItems:@[@"完全一致", @"範囲", @"不明値"]];
+    UISegmentedControl *modeControl = [[UISegmentedControl alloc] initWithItems:@[@"Exact", @"Range", @"Unknown"]];
     modeControl.frame = CGRectMake(pad, y, width - pad * 2, 30);
     modeControl.selectedSegmentIndex = MESearchModeExact;
     [modeControl addTarget:self action:@selector(modeControlChanged) forControlEvents:UIControlEventValueChanged];
@@ -286,7 +309,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     //   範囲: 左半分=最小値・右半分=最大値
     //   不明値: 増減量指定の条件を選んだ時だけ使う増減量入力欄(右半分は条件選択ボタン)
     UITextField *valueField = [[UITextField alloc] initWithFrame:CGRectMake(pad, y, width - pad * 2, 34)];
-    valueField.placeholder = @"検索する値";
+    valueField.placeholder = @"Search value";
     valueField.backgroundColor = [UIColor colorWithWhite:1 alpha:0.1];
     valueField.textColor = [UIColor whiteColor];
     valueField.borderStyle = UITextBorderStyleRoundedRect;
@@ -297,7 +320,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     self.valueField = valueField;
 
     UITextField *maxValueField = [[UITextField alloc] initWithFrame:CGRectMake(pad, y, width - pad * 2, 34)];
-    maxValueField.placeholder = @"最大値";
+    maxValueField.placeholder = @"Max value";
     maxValueField.backgroundColor = [UIColor colorWithWhite:1 alpha:0.1];
     maxValueField.textColor = [UIColor whiteColor];
     maxValueField.borderStyle = UITextBorderStyleRoundedRect;
@@ -324,7 +347,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     // 検索・絞込ボタン
     UIButton *searchButton = [UIButton buttonWithType:UIButtonTypeSystem];
     searchButton.frame = CGRectMake(pad, y, (width - pad * 3) / 2, 34);
-    [searchButton setTitle:@"検索(新規)" forState:UIControlStateNormal];
+    [searchButton setTitle:@"New Scan" forState:UIControlStateNormal];
     [self stylePrimaryButton:searchButton];
     [searchButton addTarget:self action:@selector(searchTapped) forControlEvents:UIControlEventTouchUpInside];
     [panel addSubview:searchButton];
@@ -332,7 +355,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 
     UIButton *narrowButton = [UIButton buttonWithType:UIButtonTypeSystem];
     narrowButton.frame = CGRectMake(CGRectGetMaxX(searchButton.frame) + pad, y, (width - pad * 3) / 2, 34);
-    [narrowButton setTitle:@"絞込" forState:UIControlStateNormal];
+    [narrowButton setTitle:@"Next Scan" forState:UIControlStateNormal];
     [self stylePrimaryButton:narrowButton];
     narrowButton.enabled = NO;
     [narrowButton addTarget:self action:@selector(narrowTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -343,7 +366,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 
     // アドレス直接指定(検索を介さず特定アドレスを候補一覧に追加し、変動追跡・編集を行う)
     UITextField *addressField = [[UITextField alloc] initWithFrame:CGRectMake(pad, y, width - pad * 3 - 70, 34)];
-    addressField.placeholder = @"0xアドレス直接指定";
+    addressField.placeholder = @"Hex address (0x)";
     addressField.backgroundColor = [UIColor colorWithWhite:1 alpha:0.1];
     addressField.textColor = [UIColor whiteColor];
     addressField.borderStyle = UITextBorderStyleRoundedRect;
@@ -357,7 +380,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 
     UIButton *addAddressButton = [UIButton buttonWithType:UIButtonTypeSystem];
     addAddressButton.frame = CGRectMake(CGRectGetMaxX(addressField.frame) + pad, y, 70 - pad, 34);
-    [addAddressButton setTitle:@"追加" forState:UIControlStateNormal];
+    [addAddressButton setTitle:@"Add" forState:UIControlStateNormal];
     [self stylePrimaryButton:addAddressButton];
     [addAddressButton addTarget:self action:@selector(addAddressTapped) forControlEvents:UIControlEventTouchUpInside];
     [panel addSubview:addAddressButton];
@@ -379,8 +402,10 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     // ステータス表示
     UILabel *status = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, width - pad * 2, 18)];
     status.font = [UIFont systemFontOfSize:11];
+    status.adjustsFontSizeToFitWidth = YES;
+    status.minimumScaleFactor = 0.75;
     status.textColor = [UIColor lightGrayColor];
-    status.text = @"値を入力して検索してください";
+    status.text = @"Enter a value to scan";
     [panel addSubview:status];
     self.statusLabel = status;
 
@@ -400,7 +425,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 
     UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     spinner.color = [UIColor whiteColor];
-    spinner.center = panel.center;
+    spinner.center = CGPointMake(CGRectGetMidX(panel.bounds), CGRectGetMidY(panel.bounds));
     spinner.hidesWhenStopped = YES;
     [panel addSubview:spinner];
     self.spinner = spinner;
@@ -410,6 +435,8 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     button.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
     button.tintColor = [UIColor whiteColor];
     button.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    button.titleLabel.adjustsFontSizeToFitWidth = YES;
+    button.titleLabel.minimumScaleFactor = 0.75;
     button.layer.cornerRadius = 6;
 }
 
@@ -418,6 +445,8 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     button.tintColor = [UIColor whiteColor];
     button.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    button.titleLabel.adjustsFontSizeToFitWidth = YES;
+    button.titleLabel.minimumScaleFactor = 0.75;
     button.layer.cornerRadius = 6;
 }
 
@@ -437,11 +466,11 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 #pragma mark - 型選択
 
 - (void)updateTypeButtonTitle {
-    [self.typeButton setTitle:[NSString stringWithFormat:@"型: %@ ▾", MEValueTypeName(self.currentType)] forState:UIControlStateNormal];
+    [self.typeButton setTitle:[NSString stringWithFormat:@"Type: %@ ▾", MEValueTypeName(self.currentType)] forState:UIControlStateNormal];
 }
 
 - (void)typeButtonTapped {
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"型を選択" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Select Type" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
     sheet.popoverPresentationController.sourceView = self.typeButton;
     sheet.popoverPresentationController.sourceRect = self.typeButton.bounds;
 
@@ -453,11 +482,11 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
             if (type == MEValueTypeString && self.modeControl.selectedSegmentIndex != MESearchModeExact) {
                 self.modeControl.selectedSegmentIndex = MESearchModeExact;
                 [self updateModeLayout];
-                self.statusLabel.text = @"String型は範囲検索・不明値検索に対応していません";
+                self.statusLabel.text = @"Strings support exact scans only";
             }
         }]];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
@@ -466,7 +495,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 - (void)modeControlChanged {
     if (self.modeControl.selectedSegmentIndex != MESearchModeExact && self.currentType == MEValueTypeString) {
         self.modeControl.selectedSegmentIndex = MESearchModeExact;
-        self.statusLabel.text = @"String型は範囲検索・不明値検索に対応していません";
+        self.statusLabel.text = @"Strings support exact scans only";
         return;
     }
     [self updateModeLayout];
@@ -486,18 +515,18 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     switch (mode) {
         case MESearchModeExact:
             self.valueField.frame = CGRectMake(pad, y, fullWidth - pad * 2, h);
-            self.valueField.placeholder = @"検索する値";
+            self.valueField.placeholder = @"Search value";
             [self.maxValueField resignFirstResponder];
             break;
         case MESearchModeRange:
             self.valueField.frame = CGRectMake(pad, y, halfWidth, h);
-            self.valueField.placeholder = @"最小値";
+            self.valueField.placeholder = @"Min value";
             self.maxValueField.frame = CGRectMake(pad * 2 + halfWidth, y, halfWidth, h);
             self.maxValueField.hidden = NO;
             break;
         case MESearchModeUnknown:
             self.valueField.frame = CGRectMake(pad, y, halfWidth, h);
-            self.valueField.placeholder = @"増減量";
+            self.valueField.placeholder = @"Delta";
             self.conditionButton.frame = CGRectMake(pad * 2 + halfWidth, y, halfWidth, h);
             self.conditionButton.hidden = NO;
             [self.maxValueField resignFirstResponder];
@@ -507,11 +536,11 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 }
 
 - (void)updateConditionButtonTitle {
-    [self.conditionButton setTitle:MEChangeConditionName(self.currentChangeCondition) forState:UIControlStateNormal];
+    [self.conditionButton setTitle:MEEnglishChangeConditionName(self.currentChangeCondition) forState:UIControlStateNormal];
 }
 
 - (void)conditionButtonTapped {
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"絞込条件を選択" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Select Condition" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
     sheet.popoverPresentationController.sourceView = self.conditionButton;
     sheet.popoverPresentationController.sourceRect = self.conditionButton.bounds;
 
@@ -522,13 +551,13 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     };
     for (NSUInteger i = 0; i < sizeof(allConditions) / sizeof(allConditions[0]); i++) {
         MEChangeCondition condition = allConditions[i];
-        [sheet addAction:[UIAlertAction actionWithTitle:MEChangeConditionName(condition) style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+        [sheet addAction:[UIAlertAction actionWithTitle:MEEnglishChangeConditionName(condition) style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
             self.currentChangeCondition = condition;
             [self updateConditionButtonTitle];
-            self.valueField.placeholder = MEChangeConditionNeedsDelta(condition) ? @"増減量" : @"(この条件では未使用)";
+            self.valueField.placeholder = MEChangeConditionNeedsDelta(condition) ? @"Delta" : @"Not required";
         }]];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"キャンセル" style:UIAlertActionStyleCancel handler:nil]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
@@ -566,7 +595,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
         text = [text substringFromIndex:2];
     }
     if (text.length == 0) {
-        self.statusLabel.text = @"アドレスを入力してください";
+        self.statusLabel.text = @"Enter an address";
         return;
     }
 
@@ -576,7 +605,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     BOOL consumedAnyDigit = endPtr != cstr;
     BOOL consumedAllInput = endPtr != NULL && *endPtr == '\0';
     if (!consumedAnyDigit || !consumedAllInput) {
-        self.statusLabel.text = @"アドレスの形式が正しくありません(16進数で入力)";
+        self.statusLabel.text = @"Invalid address (use hexadecimal)";
         return;
     }
 
@@ -585,7 +614,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     // 同一アドレス・型が既にあれば重複追加しない。
     for (MEMatch *existing in updated) {
         if (existing.address == address && existing.type == type) {
-            self.statusLabel.text = @"既に一覧に追加済みです";
+            self.statusLabel.text = @"Address already added";
             return;
         }
     }
@@ -601,12 +630,12 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     self.matches = updated;
     [self.tableView reloadData];
     self.narrowButton.enabled = self.matches.count > 0;
-    self.statusLabel.text = [NSString stringWithFormat:@"0x%llx を追加しました", address];
+    self.statusLabel.text = [NSString stringWithFormat:@"Added 0x%llx", address];
 }
 
 - (void)updateActionButtonTitles {
     MESearchMode mode = (MESearchMode)self.modeControl.selectedSegmentIndex;
-    [self.searchButton setTitle:(mode == MESearchModeUnknown) ? @"スキャン開始" : @"検索(新規)" forState:UIControlStateNormal];
+    [self.searchButton setTitle:(mode == MESearchModeUnknown) ? @"Start Scan" : @"New Scan" forState:UIControlStateNormal];
 }
 
 - (void)searchTapped {
@@ -617,18 +646,18 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     NSString *value = self.valueField.text ?: @"";
     NSString *maxValue = self.maxValueField.text ?: @"";
     if (mode == MESearchModeExact && value.length == 0) {
-        self.statusLabel.text = @"値を入力してください";
+        self.statusLabel.text = @"Enter a value";
         return;
     }
     if (mode == MESearchModeRange && (value.length == 0 || maxValue.length == 0)) {
-        self.statusLabel.text = @"最小値・最大値を入力してください";
+        self.statusLabel.text = @"Enter minimum and maximum values";
         return;
     }
     MEValueType type = self.currentType;
     BOOL fullScan = self.fullScanSwitch.isOn;
 
     [self setUIBusy:YES];
-    self.statusLabel.text = (mode == MESearchModeUnknown) ? @"スキャン中…" : @"検索中…";
+    self.statusLabel.text = (mode == MESearchModeUnknown) ? @"Scanning…" : @"Searching…";
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray<MEMatch *> *results;
@@ -648,8 +677,8 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
             [self.tableView reloadData];
             BOOL capped = mode == MESearchModeUnknown && results.count >= MEMaxUnknownScanCandidates;
             self.statusLabel.text = capped
-                ? [NSString stringWithFormat:@"%lu件キャプチャ(上限に達したため打ち切り)", (unsigned long)results.count]
-                : [NSString stringWithFormat:@"%lu件ヒット", (unsigned long)results.count];
+                ? [NSString stringWithFormat:@"%lu captured (limit reached)", (unsigned long)results.count]
+                : [NSString stringWithFormat:@"%lu matches", (unsigned long)results.count];
             [self setUIBusy:NO];
         });
     });
@@ -668,13 +697,13 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
     if (mode == MESearchModeExact && value.length == 0) return;
     if (mode == MESearchModeRange && (value.length == 0 || maxValue.length == 0)) return;
     if (mode == MESearchModeUnknown && MEChangeConditionNeedsDelta(condition) && value.length == 0) {
-        self.statusLabel.text = @"増減量を入力してください";
+        self.statusLabel.text = @"Enter a delta";
         return;
     }
 
     NSArray<MEMatch *> *previous = self.matches;
     [self setUIBusy:YES];
-    self.statusLabel.text = @"絞込中…";
+    self.statusLabel.text = @"Filtering…";
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray<MEMatch *> *results;
@@ -692,7 +721,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self.matches = results;
             [self.tableView reloadData];
-            self.statusLabel.text = [NSString stringWithFormat:@"%lu件に絞込", (unsigned long)results.count];
+            self.statusLabel.text = [NSString stringWithFormat:@"%lu matches remaining", (unsigned long)results.count];
             [self setUIBusy:NO];
         });
     });
@@ -706,7 +735,7 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
 
 - (void)updateFreezeMasterTitle {
     BOOL running = FreezeManager.sharedManager.isRunning;
-    [self.freezeMasterButton setTitle:running ? @"フリーズ実行中(タップで停止)" : @"フリーズ停止中(タップで再生)" forState:UIControlStateNormal];
+    [self.freezeMasterButton setTitle:running ? @"Freeze ON (tap to stop)" : @"Freeze OFF (tap to start)" forState:UIControlStateNormal];
     self.freezeMasterButton.backgroundColor = running
         ? [UIColor colorWithRed:0.9 green:0.3 blue:0.2 alpha:0.85]
         : [UIColor colorWithRed:0.2 green:0.5 blue:0.9 alpha:0.85];
@@ -744,9 +773,9 @@ typedef NS_ENUM(NSInteger, MESearchMode) {
         if (frozenEntry) {
             frozenEntry.valueString = valueString;
         }
-        self.statusLabel.text = @"書き込みました";
+        self.statusLabel.text = @"Write successful";
     } else {
-        self.statusLabel.text = @"書き込みに失敗しました";
+        self.statusLabel.text = @"Write failed";
     }
 }
 

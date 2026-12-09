@@ -30,7 +30,7 @@
         [self.contentView addSubview:_valueField];
 
         _freezeButton = [UIButton buttonWithType:UIButtonTypeSystem];
-        [_freezeButton setTitle:@"固定" forState:UIControlStateNormal];
+        [_freezeButton setTitle:@"Freeze" forState:UIControlStateNormal];
         _freezeButton.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
         _freezeButton.layer.cornerRadius = 6;
         _freezeButton.layer.masksToBounds = YES;
@@ -65,11 +65,11 @@
 
 - (void)updateFreezeAppearance {
     if (self.frozen) {
-        [self.freezeButton setTitle:@"固定中" forState:UIControlStateNormal];
+        [self.freezeButton setTitle:@"Frozen" forState:UIControlStateNormal];
         self.freezeButton.backgroundColor = [UIColor colorWithRed:0.2 green:0.6 blue:1.0 alpha:0.8];
         [self.freezeButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     } else {
-        [self.freezeButton setTitle:@"固定" forState:UIControlStateNormal];
+        [self.freezeButton setTitle:@"Freeze" forState:UIControlStateNormal];
         self.freezeButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15];
         [self.freezeButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     }
